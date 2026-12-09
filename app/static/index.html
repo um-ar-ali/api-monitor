@@ -1,0 +1,81 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>API Performance Monitor</title>
+<style>
+body{font-family:system-ui,sans-serif;max-width:1000px;margin:1.5rem auto;padding:0 1rem}
+form{display:flex;gap:8px;flex-wrap:wrap;margin:1rem 0}input{padding:8px;flex:1;min-width:160px}
+button{padding:8px 14px;cursor:pointer}table{border-collapse:collapse;width:100%}
+th,td{border-bottom:1px solid #ddd;padding:8px;text-align:left;font-size:.9rem;vertical-align:top}
+tr.row{cursor:pointer}tr.row:hover{background:#f5f8ff}
+.badge{padding:2px 10px;border-radius:10px;color:#fff;font-size:.8rem}
+.healthy{background:#2e9e4f}.degraded{background:#e0a100}.down{background:#d03b3b}.nodata{background:#888}
+.tip{color:#555;font-size:.85rem}.err{color:#b00020}#chartbox{margin-top:1.5rem}
+</style></head><body>
+<h2>API Performance Monitor</h2>
+<form id="add">
+  <input id="name" placeholder="Name (e.g. GitHub API)" required>
+  <input id="url" placeholder="https://api.github.com" required>
+  <button>Add</button>
+  <button type="button" id="checknow">Check now</button>
+</form>
+<p id="msg" class="err"></p>
+<table>
+<thead><tr><th>Name</th><th>Status</th><th>Avg</th><th>p95</th><th>Min / Max</th><th>Uptime</th><th>Checks</th><th>Insights</th><th></th></tr></thead>
+<tbody id="rows"></tbody>
+</table>
+<div id="chartbox"><h3 id="ctitle">Click a row to see its response times</h3><canvas id="chart" height="110"></canvas></div>
+<script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.4/dist/chart.umd.min.js"></script>
+<script>
+let selected = null, chart = null;
+const rowsEl = document.getElementById('rows'), msg = document.getElementById('msg');
+const fmt = v => (v === null || v === undefined) ? '-' : v + ' ms';
+
+function cell(tr, text){ const td = document.createElement('td'); td.textContent = text; tr.appendChild(td); return td; }
+
+async function load(){
+  const data = await (await fetch('/api/stats')).json();
+  rowsEl.replaceChildren();
+  for (const e of data){
+    const tr = document.createElement('tr'); tr.className = 'row';
+    tr.onclick = () => { selected = e; drawChart(); };
+    cell(tr, e.name);
+    const st = cell(tr, ''); const b = document.createElement('span');
+    b.className = 'badge ' + e.status.replace(' ', ''); b.textContent = e.status; st.appendChild(b);
+    cell(tr, fmt(e.avg_ms)); cell(tr, fmt(e.p95_ms));
+    cell(tr, e.total ? fmt(e.min_ms) + ' / ' + fmt(e.max_ms) : '-');
+    cell(tr, e.total ? e.uptime + '%' : '-'); cell(tr, e.total);
+    cell(tr, e.insights.join(' ')).className = 'tip';
+    const del = cell(tr, ''); const x = document.createElement('button'); x.textContent = 'Delete';
+    x.onclick = async ev => { ev.stopPropagation(); await fetch('/api/endpoints/' + e.id, {method:'DELETE'}); if(selected && selected.id===e.id) selected=null; load(); };
+    del.appendChild(x);
+    rowsEl.appendChild(tr);
+  }
+  if (selected) drawChart();
+}
+
+async function drawChart(){
+  if (!selected || typeof Chart === 'undefined') return;
+  document.getElementById('ctitle').textContent = 'Response time: ' + selected.name;
+  const checks = await (await fetch('/api/endpoints/' + selected.id + '/checks?limit=50')).json();
+  const labels = checks.map(c => c.checked_at.slice(11, 19));
+  const values = checks.map(c => c.ok ? c.response_ms : null);
+  if (chart) chart.destroy();
+  chart = new Chart(document.getElementById('chart'), {
+    type: 'line',
+    data: {labels, datasets: [{label: 'ms (failed checks are gaps)', data: values, borderColor: '#2f6fed', spanGaps: false}]},
+    options: {animation: false}
+  });
+}
+
+document.getElementById('add').onsubmit = async ev => {
+  ev.preventDefault(); msg.textContent = '';
+  const r = await fetch('/api/endpoints', {method:'POST', headers:{'Content-Type':'application/json'},
+    body: JSON.stringify({name: document.getElementById('name').value, url: document.getElementById('url').value})});
+  if (!r.ok) msg.textContent = (await r.json()).error;
+  else { ev.target.reset(); await fetch('/api/check-now', {method:'POST'}); }
+  load();
+};
+document.getElementById('checknow').onclick = async () => { await fetch('/api/check-now', {method:'POST'}); load(); };
+load(); setInterval(load, 10000);
+</script></body></html>
